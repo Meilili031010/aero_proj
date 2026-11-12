@@ -1,0 +1,618 @@
+<?xml version="1.0"?>
+<?xml-stylesheet type="text/xsl" href="http://jsbsim.sourceforge.net/JSBSim.xsl"?>
+<fdm_config name="Skywalker x8" version="2.0" release="ALPHA"
+            xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+            xsi:noNamespaceSchemaLocation="http://jsbsim.sourceforge.net/JSBSim.xsd">
+    <fileheader>
+        <author>Alexander Quessy</author>
+        <license
+            licenseName="GPL (General Public License)"
+            licenseURL="http://www.gnu.org/licenses/gpl.html"/>
+        <note>
+            This model was created using publicly available data, publicly available
+            technical reports, textbooks, and guesses. It contains no proprietary or
+            restricted data. It has been validated only to the extent that it seems
+            to "fly right", and possibly to comply to published, publicly known,
+            performance data (maximum speed, endurance, etc.). Thus, this model
+            is meant for educational and entertainment purposes only.
+
+            This simulation model is not endorsed by the manufacturer. This model
+            is not to be sold.
+        </note>
+        <filecreationdate>2020-10-28</filecreationdate>
+        <version>$Revision: 0.1 $</version>
+        <description>Flight Dynamic Model of a Skywalker x8 UAV</description>
+        <reference
+            refID= "1"
+            author= "Kristofer Gryte"
+            title= "Aerodynamic modeling of the Skywalker X8 Fixed-Wing Unmanned Aerial Vehicle"
+            date= "2019"/>
+        <reference
+            refID= "2"
+            author= "Dirk Reinhardt, Kristoffer Gryte, Tor Arne Johansen"
+            title= "Modeling of the Skywalker X8 Fixed-Wing UAV: Flight Tests and System Identification"
+            date= "2022"/>
+        <note>
+            Modified copy (see refID 2): inertia replaced by the measured bifilar-pendulum values;
+            propulsion replaced by the identified thrust model (Eq. 14) as an external force;
+            Cnda and CDe corrected to match the source parameter set of refID 1.
+            Aerodynamic coefficients are otherwise the unchanged 2018 model (refID 1).
+            See the comment at each change.
+        </note>
+    </fileheader>
+    <metrics>
+        <wingarea unit="M2"> 0.75 </wingarea>
+        <wingspan unit="M"> 2.10 </wingspan> <!-- Used b here guesing this is full span as 0.75*2.10 = 0.357 -->
+        <chord unit="M"> 0.3571 </chord>
+        <location name="AERORP" unit="M">
+            <x> 0.0 </x>
+            <y> 0.0 </y>
+            <z> 0.0 </z>
+        </location>
+        <location name="EYEPOINT" unit="M">
+            <x> 0.2 </x>
+            <y> 0.0 </y>
+            <z> 0.0 </z>
+        </location>
+        <location mame="VRP" unit="M">
+            <x> 0.2 </x>
+            <y> 0.0 </y>
+            <z> 0.0 </z>
+        </location>
+    </metrics>
+    <mass_balance>
+        <!-- Inertia from bifilar-pendulum tests, Reinhardt, Gryte, Johansen, ICUAS 2022
+             (Eq. 15: J = [0.335 0 -0.029; 0 0.14 0; -0.029 0 0.40]).
+             JSBSim ixz is the product of inertia Ixz, i.e. minus the (1,3) matrix entry -> +0.029.
+             Previous values (rough initial estimates from the 2018 model, krisgry/x8 README):
+             ixx 1.2290, iyy 0.1702, izz 0.8808, ixz 0.9343.
+             NOTE: the paper does not state the mass/configuration these were measured on. -->
+        <ixx unit="KG*M2"> 0.3350 </ixx>
+        <iyy unit="KG*M2"> 0.1400 </iyy>
+        <izz unit="KG*M2"> 0.4000 </izz>
+        <ixz unit="KG*M2"> 0.0290 </ixz>
+        <emptywt unit="KG"> 3.3640 </emptywt>
+        <location name ="CG" unit="M">
+            <x> 0.0 </x>
+            <y> 0.0 </y>
+            <z> 0.0 </z>
+        </location>
+    </mass_balance>
+
+    <ground_reactions>
+      <!-- <contact type="STRUCTURE" name="Belly">
+        <location unit="IN">
+         <x> 0.0 </x>
+         <y> 0.0 </y>
+         <z> 0.0 </z>
+        </location>
+        <static_friction>  1.00 </static_friction>
+        <dynamic_friction> 1.00 </dynamic_friction>
+        <spring_coeff unit="LBS/FT">      10.00 </spring_coeff>
+        <damping_coeff unit="LBS/FT/SEC"> 10.00 </damping_coeff>
+      </contact> -->
+    </ground_reactions>
+
+    <external_reactions>
+        <!-- Propeller thrust, along body +x through the CG (no thrust moment), driven by the
+             system below. Magnitude property: external_reactions/prop/magnitude [lbf] -->
+        <force name="prop" frame="BODY" unit="LBS">
+            <location unit="M">
+                <x>0.0</x>
+                <y>0.0</y>
+                <z>0.0</z>
+            </location>
+            <direction>
+                <x>1.0</x>
+                <y>0.0</y>
+                <z>0.0</z>
+            </direction>
+        </force>
+    </external_reactions>
+
+    <!-- This replaces the former <propulsion> block (electric800W.xml engine + 'direct' thruster),
+         so no engine/ files are needed any more. -->
+    <system name="X8 thrust">
+        <!-- Thrust model identified in Reinhardt et al. 2022, Eq. (14):
+             CT = dt (Va + dt (km - Va)) (km - Va),  T = rho * Sprop * eta * CT
+             Sprop = 0.108 m^2, eta = 0.248, km = 37.42 m/s  (dt: throttle 0..1, Va in m/s, T in N) -->
+        <!-- With no <propulsion> block JSBSim does not create the throttle command, so declare it. -->
+        <property value="0.0">fcs/throttle-cmd-norm</property>
+        <channel name="thrust">
+            <summer name="fcs/throttle-sat">
+                <input>fcs/throttle-cmd-norm</input>
+                <clipto>
+                    <min>0.0</min>
+                    <max>1.0</max>
+                </clipto>
+            </summer>
+            <fcs_function name="propulsion/x8-va-ms">
+                <function>
+                    <product>
+                        <value>0.3048</value>
+                        <property>velocities/vt-fps</property>
+                    </product>
+                </function>
+            </fcs_function>
+            <fcs_function name="propulsion/x8-km-minus-va">
+                <function>
+                    <sum>
+                        <value>37.42</value>
+                        <product>
+                            <value>-1.0</value>
+                            <property>propulsion/x8-va-ms</property>
+                        </product>
+                    </sum>
+                </function>
+            </fcs_function>
+            <fcs_function name="propulsion/x8-thrust-N">
+                <function>
+                    <product>
+                        <value>515.379</value> <!-- slug/ft^3 -> kg/m^3 -->
+                        <property>atmosphere/rho-slugs_ft3</property>
+                        <value>0.026784</value> <!-- Sprop * eta = 0.108 * 0.248 -->
+                        <property>fcs/throttle-sat</property>
+                        <sum>
+                            <property>propulsion/x8-va-ms</property>
+                            <product>
+                                <property>fcs/throttle-sat</property>
+                                <property>propulsion/x8-km-minus-va</property>
+                            </product>
+                        </sum>
+                        <property>propulsion/x8-km-minus-va</property>
+                    </product>
+                </function>
+            </fcs_function>
+            <fcs_function name="propulsion/x8-thrust-lbf">
+                <function>
+                    <product>
+                        <value>0.224809</value>
+                        <property>propulsion/x8-thrust-N</property>
+                    </product>
+                </function>
+                <output>external_reactions/prop/magnitude</output>
+            </fcs_function>
+        </channel>
+    </system>
+
+    <system name="Navigation">
+      <channel name="Heading">
+        <sensor name="navigation/actual-heading-rad">
+          <input> attitude/heading-true-rad </input>
+            <!-- <lag> 2500 </lag> -->
+            <!-- <noise variation="PERCENT"> .02 </noise> -->
+          <bias> 0.003 </bias>
+        </sensor>
+      </channel>
+    </system>
+
+    <flight_control name="x8">
+
+        <channel name="Pitch">
+
+            <summer name="fcs/pitch-sum">
+                <description>Just clips the elevator cmd signal (-1/+1), the x8 has no trim tab</description>
+                <input>fcs/elevator-cmd-norm</input>
+                <clipto>
+                    <min>-1</min>
+                    <max>1</max>
+                </clipto>
+            </summer>
+
+            <!-- Gain set to convert control deflection to radians -->
+            <aerosurface_scale name="fcs/elevator-control">
+                <description>Mapping to the maximum elevator deflection</description>
+                <input>fcs/pitch-sum</input>
+                <range>
+                    <min>-30</min>
+                    <max>+30</max>
+                </range>
+                <gain>0.01745</gain>
+            </aerosurface_scale>
+
+            <actuator name="fcs/elevator-actuator">
+                <description>Converting the actuator command to a control surface movement</description>
+                <input>fcs/elevator-control</input>
+                <!-- <lag>60</lag>
+                <bias>0.002</bias> -->
+                <clipto>
+                    <!-- +/- 30 degs -->
+                    <min>-0.52</min>
+                    <max>0.52</max>
+                </clipto>
+                <output>fcs/elevator-pos-rad</output>
+            </actuator>
+
+        </channel>
+
+        <channel name="Roll">
+
+            <summer name="fcs/roll-sum">
+                <description>Just clips the aileron cmd signal (-1/+1), the x8 has no trim tab</description>
+                <input>fcs/aileron-cmd-norm</input>
+                <clipto>
+                    <min>-1</min>
+                    <max>1</max>
+                </clipto>
+            </summer>
+
+            <aerosurface_scale name="fcs/left-aileron-control">
+                <description>The port aileron output is in radians</description>
+                <input>fcs/roll-sum</input>
+                <gain>0.01745</gain>
+                <range>
+                    <min>-30</min>
+                    <max>30</max>
+                </range>
+            </aerosurface_scale>
+
+            <actuator name="fcs/left-aileron-actuator">
+                <description>Port aileron actuator, max +/- 30 degrees, just pass through for now</description>
+                <input>fcs/left-aileron-control</input>
+                <output>fcs/left-aileron-pos-rad</output>
+            </actuator>
+
+<!--            <actuator name="fcs/left-aileron-actuator">-->
+<!--                <description>Port aileron actuator, max +/- 30 degrees</description>-->
+<!--                <input>fcs/left-aileron-control</input>-->
+<!--                <rate_limit>1.57</rate_limit>-->
+<!--                <hysterisis>0.005</hysterisis>-->
+<!--                <clipto>-->
+<!--                    <min>-0.52</min>-->
+<!--                    <max>+0.52</max>-->
+<!--                </clipto>-->
+<!--                <output>fcs/left-aileron-pos-rad</output>-->
+<!--            </actuator>-->
+
+            <aerosurface_scale name="fcs/right-aileron-control">
+                <description>The Starboard aileron output is in radians</description>
+                <input>fcs/roll-sum</input>
+                <gain>0.01745</gain>
+                <range>
+                    <min>-30</min>
+                    <max>30</max>
+                </range>
+            </aerosurface_scale>
+
+            <actuator name="fcs/right-aileron-actuator">
+                <description>Starboard aileron actuator, max +/- 30 degrees, just pass through for now</description>
+                <input>fcs/right-aileron-control</input>
+                <output>fcs/right-aileron-pos-rad</output>
+            </actuator>
+
+<!--            <actuator name="fcs/right-aileron-actuator">-->
+<!--                <description>Starboard aileron actuator, max +/- 30 degrees</description>-->
+<!--                <input>fcs/right-aileron-control</input>-->
+<!--                <rate_limit>1.57</rate_limit>-->
+<!--                <hysterisis>0.005</hysterisis>-->
+<!--                <clipto>-->
+<!--                    <min>-0.52</min>-->
+<!--                    <max>+0.52</max>-->
+<!--                </clipto>-->
+<!--                <output>fcs/right-aileron-pos-rad</output>-->
+<!--            </actuator>-->
+
+            <summer name="fcs/effective-aileron-pos">
+                <description>Combine and invert deflection based on the expected roll condition</description>
+                <input>fcs/left-aileron-pos-rad</input>
+                <input>fcs/right-aileron-pos-rad</input>
+                <gain>0.5</gain>
+            </summer>
+
+        </channel>
+
+    </flight_control>
+
+
+    <aerodynamics>
+
+        <axis name="LIFT">
+
+            <function name="aero/coefficient/CLo">
+                <description>Alpha independent lift coefficient</description>
+                <product>
+                    <property>aero/qbar-area</property>
+                    <value>0.0867</value>
+                </product>
+            </function>
+
+            <function name="aero/coefficient/CLalpha">
+                <description>Lift per radian of alpha</description>
+                <product>
+                    <property>aero/qbar-area</property>
+                    <property>aero/alpha-rad</property>
+                    <value> 4.0203 </value>
+                </product>
+            </function>
+
+            <function name="aero/coefficient/CLq">
+                <description>Lift due to pitch rate</description>
+                <product>
+                    <property>aero/qbar-area</property>
+                    <property>velocities/q-aero-rad_sec</property>
+                    <property>aero/ci2vel</property>
+                    <value>3.87</value>
+                </product>
+            </function>
+
+            <function name="aero/coefficient/CLDe">
+                <description>Lift due to elevator deflection</description>
+                <product>
+                    <property>aero/qbar-area</property>
+                    <property>fcs/elevator-pos-rad</property>
+                    <value>0.2781</value>
+                </product>
+            </function>
+
+        </axis>
+
+        <axis name="DRAG">
+
+            <function name="aero/coefficient/CDo">
+                <description>Drag at zero alpha</description>
+                <product>
+                    <property>aero/qbar-area</property>
+                    <value>0.0197</value>
+                </product>
+            </function>
+
+            <function name="aero/coefficient/CDalpha">
+                <description>Drag due to alpha</description>
+                <product>
+                    <property>aero/qbar-area</property>
+                    <property>aero/alpha-rad</property>
+                    <value>0.0791</value>
+                </product>
+            </function>
+
+            <!-- This alpha squared could be problematic -->
+            <function name="aero/coefficient/CDalpha2">
+                <description>Drag due to alpha squared</description>
+                <product>
+                    <property>aero/qbar-area</property>
+                    <property>aero/alpha-rad</property>
+                    <property>aero/alpha-rad</property>
+                    <value>1.0555</value>
+                </product>
+            </function>
+
+            <function name="aero/coefficient/CDbeta">
+                <description>Drag due to sideslip</description>
+                <product>
+                    <property>aero/qbar-area</property>
+                    <property>aero/mag-beta-rad</property>
+                    <value>-0.0058</value>
+                </product>
+            </function>
+
+            <function name="aero/coefficient/CDbeta2">
+                <description>Drag due to sideslip squared</description>
+                <product>
+                    <property>aero/qbar-area</property>
+                    <property>aero/mag-beta-rad</property>
+                    <property>aero/mag-beta-rad</property>
+                    <value>0.1478</value>
+                </product>
+            </function>
+
+            <function name="aero/coefficient/CDq">
+                <description>Drag due to pitch rate</description>
+                <product>
+                    <property>aero/qbar-area</property>
+                    <property>velocities/q-aero-rad_sec</property>
+                    <property>aero/ci2vel</property>
+                    <value>0.0</value>
+                </product>
+            </function>
+
+            <function name="aero/coefficient/CDe">
+                <description>Drag due to elevator</description>
+                <product>
+                    <property>aero/qbar-area</property>
+                    <property>fcs/elevator-pos-rad</property>
+                    <property>fcs/elevator-pos-rad</property>
+                    <!-- The source model (krisgry/x8 forces.m) uses C_D_delta_e * elevator^2.
+                         Previously this used |elevator| (linear). -->
+                    <value>0.0633</value>
+                </product>
+            </function>
+
+        </axis>
+
+        <axis name="SIDE">
+
+            <function name="aero/coefficient/CYb">
+                <description>Sideforce due to sideslip</description>
+                <product>
+                    <property>aero/qbar-area</property>
+                    <property>aero/beta-rad</property>
+                    <value>-0.2239</value>
+                </product>
+            </function>
+
+            <function name="aero/coefficient/CYp">
+                <description>Sideforce due to roll rate</description>
+                <product>
+                    <property>aero/qbar-area</property>
+                    <property>aero/bi2vel</property>
+                    <property>velocities/p-aero-rad_sec</property>
+                    <value>-0.1374</value>
+                </product>
+            </function>
+
+            <function name="aero/coefficient/CYr">
+                <description>Sideforce due to yaw rate</description>
+                <product>
+                    <property>aero/qbar-area</property>
+                    <property>aero/bi2vel</property>
+                    <property>velocities/r-aero-rad_sec</property>
+                    <value>0.0839</value>
+                </product>
+            </function>
+
+            <function name="aero/coefficient/CYda">
+                <description>Sideforce due to aileron</description>
+                <product>
+                    <property>aero/qbar-area</property>
+                    <property>fcs/effective-aileron-pos</property>
+                    <value>0.0433</value>
+                </product>
+            </function>
+
+        </axis>
+
+        <axis name="ROLL">
+
+            <function name="aero/coefficient/Clb">
+                <description>Roll moment due to beta</description>
+                <product>
+                    <property>aero/qbar-area</property>
+                    <property>metrics/bw-ft</property>
+                    <property>aero/beta-rad</property>
+                    <value>-0.0849</value>
+                </product>
+            </function>
+
+            <function name="aero/coefficient/Clp">
+                <description>Roll moment due to roll rate (roll damping)</description>
+                <product>
+                    <property>aero/qbar-area</property>
+                    <property>metrics/bw-ft</property>
+                    <property>aero/bi2vel</property>
+                    <property>velocities/p-aero-rad_sec</property>
+                    <value>-0.4042</value>
+                </product>
+            </function>
+
+            <function name="aero/coefficient/Clr">
+                <description>Roll moment due to yaw rate</description>
+                <product>
+                    <property>aero/qbar-area</property>
+                    <property>metrics/bw-ft</property>
+                    <property>aero/bi2vel</property>
+                    <property>velocities/r-aero-rad_sec</property>
+                    <value>0.0555</value>
+                </product>
+            </function>
+
+            <function name="aero/coefficient/Clda">
+                <description>Roll moment due to aileron</description>
+                <product>
+                    <property>aero/qbar-area</property>
+                    <property>metrics/bw-ft</property>
+                    <property>fcs/effective-aileron-pos</property>
+                    <value>0.1202</value>
+                </product>
+            </function>
+
+        </axis>
+
+        <axis name="PITCH">
+
+            <function name="aero/coefficient/Cmo">
+                <description>Pitch moment at zero alpha</description>
+                <product>
+                    <property>aero/qbar-area</property>
+                    <property>metrics/cbarw-ft</property>
+                    <value>0.0227</value>
+                </product>
+            </function>
+
+            <function name="aero/coefficient/Cmalpha">
+                <description>Pitch moment due to alpha</description>\
+                <product>
+                    <property>aero/qbar-area</property>
+                    <property>metrics/cbarw-ft</property>
+                    <property>aero/alpha-rad</property>
+                    <value>-0.4629</value>
+                </product>
+            </function>
+
+            <function name="aero/coefficient/Cmq">
+                <description>Pitch moment due to pitch rate</description>
+                <product>
+                    <property>aero/qbar-area</property>
+                    <property>metrics/cbarw-ft</property>
+                    <property>aero/ci2vel</property>
+                    <property>velocities/q-aero-rad_sec</property>
+                    <value>-1.3012</value>
+                </product>
+            </function>
+
+            <function name="aero/coefficient/CmDe">
+                <description>Pitch moment due to elevator deflection</description>
+                <product>
+                    <property>aero/qbar-area</property>
+                    <property>metrics/cbarw-ft</property>
+                    <property>fcs/elevator-pos-rad</property>
+                    <value>-0.2292</value>
+                </product>
+            </function>
+
+        </axis>
+
+        <axis name="YAW">
+
+            <function name="aero/coefficient/Cnb">
+                <description>Yaw moment due to beta</description>
+                <product>
+                    <property>aero/qbar-area</property>
+                    <property>metrics/bw-ft</property>
+                    <property>aero/beta-rad</property>
+                    <value>0.0283</value>
+                </product>
+            </function>
+
+            <function name="aero/coefficient/Cnp">
+                <description>Yaw moment due to roll rate</description>
+                <product>
+                    <property>aero/qbar-area</property>
+                    <property>metrics/bw-ft</property>
+                    <property>aero/bi2vel</property>
+                    <property>velocities/p-aero-rad_sec</property>
+                    <value>0.0044</value>
+                </product>
+            </function>
+
+            <function name="aero/coefficient/Cnr">
+                <description>Yaw moment due to yaw rate</description>
+                <product>
+                    <property>aero/qbar-area</property>
+                    <property>metrics/bw-ft</property>
+                    <property>aero/bi2vel</property>
+                    <property>velocities/r-aero-rad_sec</property>
+                    <value>-0.072</value>
+                </product>
+            </function>
+
+            <function name="aero/coefficient/Cnda">
+                <description>Yaw moment due to aileron</description>
+                <product>
+                    <property>aero/qbar-area</property>
+                    <property>metrics/bw-ft</property>
+                    <property>fcs/effective-aileron-pos</property>
+                    <!-- Was 0.1202, a copy of Clda. Source parameter file (krisgry/x8 x8_param.mat)
+                         has C_n_delta_a = -0.00339 -->
+                    <value>-0.00339</value>
+                </product>
+            </function>
+
+        </axis>
+
+    </aerodynamics>
+
+    <output name="JSBoutX8.csv" type="CSV" rate="10">
+        <rates> ON             </rates>
+        <velocities> ON        </velocities>
+        <position> ON          </position>
+        <atmosphere> OFF       </atmosphere>
+        <fcs> ON               </fcs>
+        <ground_reactions> OFF </ground_reactions>
+        <propulsion> ON       </propulsion>
+        <simulation> ON        </simulation>
+        <massprops> ON        </massprops>
+        <forces> OFF           </forces>
+        <moments> OFF          </moments>
+        <aerosurfaces> OFF      </aerosurfaces>
+    </output>
+</fdm_config>

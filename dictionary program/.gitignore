@@ -1,0 +1,5 @@
+# outputs written by the examples
+examples/*.csv
+examples/*.npz
+examples/*.png
+__pycache__/
