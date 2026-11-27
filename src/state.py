@@ -1,30 +1,30 @@
+from __future__ import annotations
 import jsbsim
 from header import *
 import numpy as np
+from pathlib import Path
+import os
 
 class State:
-       # ---------------------------------------------------------------- 2.1 set-up
-    def __init__(self, dt: float = 1 / 120, root: str | Path = PROJECT_ROOT,
-                 aircraft: str = "x8", debug_level: int = 0, write_csv: bool = False):
+    def __init__(self, dt: float = 1 / 120, root: Path = PROJECT_ROOT,
+                 aircraft: str = "x8"):
 
-        if not write_csv:
-            jsbsim.set_logger(_QuietOutputLogger())
+        # jsbsim.set_logger(_QuietOutputLogger())
         self.fdm = jsbsim.FGFDMExec(str(root))
-        self.fdm.set_debug_level(debug_level)       # 0 = silent, 1 = normal, 2+ = verbose
+        self.fdm.set_debug_level(0)
         self.fdm.load_model(aircraft)
-        if not write_csv:                           # x8.xml asks for JSBoutX8.csv; off by default
-            self.fdm.set_output_filename(0, os.path.join(tempfile.gettempdir(), "x8_jsbsim_unused.csv"))
-            self.fdm.disable_output()
+        # self.fdm.set_output_filename(0, os.path.join(tempfile.gettempdir(), "x8_jsbsim_unused.csv"))
+        self.fdm.disable_output()
         self.fdm.set_dt(dt)
         self.dt = dt
         self._origin = (0.0, 0.0)                   # (lat_gc_rad, lon_rad) of pn = pe = 0
         self._ground_ft = 0.0
 
     def init(self, altitude: float = 50.0, airspeed: float = 18.0, heading_deg: float = 0.0,
-             pn: float = 0.0, pe: float = 0.0, gamma_deg: float = 0.0, alpha_deg: float | None = None,
+             pn: float = 0.0, pe: float = 0.0, gamma_deg: float = 0.0, alpha_deg: float = None,
              phi_deg: float = 0.0, beta_deg: float = 0.0, pqr=(0.0, 0.0, 0.0),
              ground_elevation: float = 0.0, lat_deg: float = 0.0, lon_deg: float = 0.0,
-             controls: dict | None = None):
+             controls: dict = None):
         """Set initial conditions and call run_ic().
 
         altitude          height above ground [m]
@@ -62,7 +62,7 @@ class State:
             f["ic/theta-deg"] = alpha_deg + gamma_deg
         if controls:
             self.set_controls(**controls)
-        f.set_sim_time(0.0)                         # run_ic() alone keeps the old clock
+        f.set_sim_time(0.0)
         f.run_ic()
         # Use the realised position as the origin reference so pn/pe are exact.
         self._origin = (f["position/lat-gc-rad"] - pn / self._earth_radius(),
@@ -79,20 +79,16 @@ class State:
     def set(self, path: str, value: float):
         self.fdm[path] = value
 
-    def catalog(self, filt: str = "") -> list[str]:
-        """List live properties"""
-        return [s for s in self.fdm.query_property_catalog(filt).split("\n") if s.strip()]
+    # def catalog(self, filt: str = "") -> list[str]:
+    #     """List live properties"""
+    #     return [s for s in self.fdm.query_property_catalog(filt).split("\n") if s.strip()]
 
     # controls
-    def set_controls(self, elevator: float | None = None, aileron: float | None = None,
-                     throttle: float | None = None):
+    def set_controls(self, elevator: float, aileron: float, throttle: float):
         """elevator, aileron in [-1, 1] (= +/-30 deg); throttle in [0, 1]."""
-        if elevator is not None:
-            self.fdm["fcs/elevator-cmd-norm"] = elevator
-        if aileron is not None:
-            self.fdm["fcs/aileron-cmd-norm"] = aileron
-        if throttle is not None:
-            self.fdm["fcs/throttle-cmd-norm"] = throttle
+        self.fdm["fcs/elevator-cmd-norm"] = elevator
+        self.fdm["fcs/aileron-cmd-norm"] = aileron
+        self.fdm["fcs/throttle-cmd-norm"] = throttle
 
     def get_controls(self) -> dict:
         """Commands and the resulting surface deflections / thrust."""
@@ -125,7 +121,7 @@ class State:
     def time(self) -> float:
         return self.fdm.get_sim_time()
 
-    # ---------------------------------------------------------------- 2.5 state output
+    # state output
     def _earth_radius(self) -> float:
         return self.fdm["position/radius-to-vehicle-ft"] * FT2M - self.fdm["position/h-sl-ft"] * FT2M
 
@@ -205,7 +201,7 @@ class State:
             "c": f["metrics/cbarw-ft"] * FT2M,
         }
 
-    # ---------------------------------------------------------------- 2.6 wind
+    # Wind
     def set_steady_wind(self, north: float = 0.0, east: float = 0.0, down: float = 0.0):
         """Constant wind in NED [m/s]: the direction the air moves TO.
         Headwind for a north-bound landing:  set_steady_wind(north=-5)."""
@@ -236,29 +232,6 @@ class State:
         f["atmosphere/turbulence/milspec/windspeed_at_20ft_AGL-fps"] = wind20 * M2FT
         f["atmosphere/turbulence/milspec/severity"] = severity
 
-    def start_cosine_gust(self, magnitude: float, direction=(0.0, 0.0, 1.0), frame: str = "ned",
-                          ramp_up: float = 0.5, hold: float = 1.0, ramp_down: float = 0.5):
-        """Fire a JSBSim 1-cosine discrete gust NOW.
-        magnitude [m/s]; direction vector (normalised by JSBSim); frame "body" | "wind" | "ned".
-        Example: vertical downdraft 3 m/s -> start_cosine_gust(3, (0, 0, 1), "ned")."""
-        f = self.fdm
-        f["atmosphere/cosine-gust/magnitude-ft_sec"] = magnitude * M2FT
-        f["atmosphere/cosine-gust/frame"] = {"body": 1, "wind": 2, "ned": 3}[frame]
-        f["atmosphere/cosine-gust/X-velocity-ft_sec"] = direction[0]
-        f["atmosphere/cosine-gust/Y-velocity-ft_sec"] = direction[1]
-        f["atmosphere/cosine-gust/Z-velocity-ft_sec"] = direction[2]
-        f["atmosphere/cosine-gust/startup-duration-sec"] = ramp_up
-        f["atmosphere/cosine-gust/steady-duration-sec"] = hold
-        f["atmosphere/cosine-gust/end-duration-sec"] = ramp_down
-        f["atmosphere/cosine-gust/start"] = 1
-
-    def set_gust(self, north: float = 0.0, east: float = 0.0, down: float = 0.0):
-        """Extra NED wind [m/s] on top of the steady wind. Overwrite it every step to
-        create ANY time/space varying flow (this is what PART 3 wind fields use)."""
-        self.fdm["atmosphere/gust-north-fps"] = north * M2FT
-        self.fdm["atmosphere/gust-east-fps"] = east * M2FT
-        self.fdm["atmosphere/gust-down-fps"] = down * M2FT
-
     def get_wind(self) -> dict:
         """Wind components in NED [m/s]. 'total' = steady + gust + cosine gust + turbulence.
         Note: 'total' is updated during step(); read it after stepping."""
@@ -278,7 +251,7 @@ class State:
         self.set_gust()
         self.fdm["atmosphere/turb-type"] = 0
 
-    # ---------------------------------------------------------------- 2.7 trim
+    # trim
     def trim(self, airspeed: float = 18.0, gamma_deg: float = 0.0, altitude: float = 50.0,
              heading_deg: float = 0.0, pn: float = 0.0, pe: float = 0.0,
              guess=(3.0, 0.0, 0.4)) -> TrimResult:
@@ -312,7 +285,7 @@ class State:
         return TrimResult(airspeed, gamma_deg * DEG2RAD, a * DEG2RAD, (a + gamma_deg) * DEG2RAD,
                           de, dt, float(np.linalg.norm(res)), bool(np.linalg.norm(res) < 1e-3))
 
-    # ---------------------------------------------------------------- 2.8 linearisation
+    # linearization
     def set_state(self, x, controls=None):
         """Place the aircraft exactly at state x (12-vector, STATE_NAMES order, SI) via ICs.
         Wind settings are kept. The sim clock is not changed."""
@@ -376,7 +349,7 @@ class State:
         lat = [idx[k] for k in ("v", "p", "r", "phi", "psi")]
         return A, B, lon, lat
 
-    # ---------------------------------------------------------------- 2.9 snapshots
+    # record
     def save_state(self) -> dict:
         """Snapshot = state + controls + time. Cheap; use for rollouts / tree search / pruning:
             snap = sim.save_state(); ...try a branch...; sim.restore_state(snap)
@@ -398,7 +371,7 @@ class State:
         self.set_state(snap["x"], {"elevator": e, "aileron": a, "throttle": t})
         self.fdm.set_sim_time(snap["time"])
 
-    # ---------------------------------------------------------------- 2.10 landing
+    # landing
     def has_touched_down(self, h_contact: float = 0.0) -> bool:
         """True once the CG is at or below `h_contact` metres above the ground.
         The X8 model has no landing gear, so nothing stops it at the ground by itself.
@@ -416,3 +389,7 @@ class State:
             "pitch_deg": s["theta"] * RAD2DEG, "roll_deg": s["phi"] * RAD2DEG,
             "heading_deg": s["psi"] * RAD2DEG,
         }
+        
+if __name__ == "__main__":
+    st = State()
+    

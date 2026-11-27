@@ -1,3 +1,4 @@
+from __future__ import annotations
 import numpy as np
 import math
 from pathlib import Path
@@ -21,6 +22,8 @@ RAD2DEG = 180.0 / math.pi
 G0 = 9.80665                  # m/s^2
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
+
+IPN, IPE, IH, IV, IGAM, ICHI = range(6)
 
 # ===================================================================================
 # PART 1  The property dictionary
