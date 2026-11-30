@@ -19,21 +19,16 @@ def Ref2MPC(sim)->np.ndarray:
 @dataclass
 class InnerLoopGains:
     """Gains for the simple inner-loop controllers that track
-    the MPC's commanded (T, φ, α) with JSBSim surface deflections."""
+    the MPC's commanded (T, phi, alpha) with JSBSim surface deflections."""
 
-    # --- throttle ---
-    T_max: float = 15.0        # max thrust [N] — override from PlantParams
+    # throttle
+    T_max: float = 15.0        # N
 
-    # --- pitch / alpha tracking ---
-    # elevator = de_trim + Kp_alpha * (α_cmd - α) + Kd_alpha * (-q)
-    Kp_alpha: float = -3.0     # proportional gain  (negative: nose-up = negative elevator on X8)
-    Kd_alpha: float = -0.5     # derivative gain (damping via pitch rate q)
-    de_trim: float = 0.0       # trim elevator command (set after trim())
-
-    # --- roll / phi tracking ---
-    # aileron = Kp_phi * (φ_cmd - φ) + Kd_phi * (-p)
-    Kp_phi: float = -2.0
-    Kd_phi: float = -0.3
+    Kp_alpha: float = 10.0
+    Kd_alpha: float = 0.5
+    de_trim: float = 0.0
+    Kp_phi: float = 20.0
+    Kd_phi: float = 0.3
 
     # saturation
     de_min: float = -1.0
@@ -56,8 +51,8 @@ class ControlMapper:
     sim.set_controls(**cmds)
     """
 
-    def __init__(self, gains: InnerLoopGains | None = None):
-        self.g = gains or InnerLoopGains()
+    def __init__(self, gains: InnerLoopGains):
+        self.g = gains
         self._alpha_trim = 0.0
         self._de_trim = 0.0
         self._dt_trim = 0.0
@@ -74,23 +69,17 @@ class ControlMapper:
 
     def map_controls(self, sim, u_mpc: np.ndarray) -> dict:
         """
-        Parameters
-        ----------
-        sim   : State object (to read current α, φ, p, q).
-        u_mpc : (3,) array  [T_cmd (N), φ_cmd (rad), α_cmd (rad)].
-
-        Returns
-        -------
-        dict with keys {elevator, aileron, throttle}, ready for
+        u_mpc : (3,) [T,phi,alpha]
+        return: dict with keys {elevator, aileron, throttle}, for
         sim.set_controls(**result).
         """
         g = self.g
         T_cmd, phi_cmd, alpha_cmd = u_mpc
 
-        # --- throttle (linear map) ---
+        # throttle (linear map) ---
         throttle = np.clip(T_cmd / g.T_max, 0.0, 1.0)
 
-        # --- read current state ---
+        # read current state ---
         ad = sim.airdata()
         st = sim.get_state()
         alpha_now = ad["alpha"]
@@ -98,12 +87,12 @@ class ControlMapper:
         p_now = st["p"]
         q_now = st["q"]
 
-        # --- elevator: PD on alpha ---
+        # elevator: PD on alpha ---
         e_alpha = alpha_cmd - alpha_now
         elevator = g.de_trim + g.Kp_alpha * e_alpha + g.Kd_alpha * q_now
         elevator = np.clip(elevator, g.de_min, g.de_max)
 
-        # --- aileron: PD on phi ---
+        # aileron: PD on phi ---
         e_phi = phi_cmd - phi_now
         aileron = g.Kp_phi * e_phi + g.Kd_phi * p_now
         aileron = np.clip(aileron, g.da_min, g.da_max)

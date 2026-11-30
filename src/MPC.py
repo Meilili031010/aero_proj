@@ -6,32 +6,22 @@ from dataclasses import dataclass, field
 G0 = 9.80665
 
 
-# ======================================================================
-# Plant parameters — read from JSBSim, NOT hardcoded
-# ======================================================================
+
 @dataclass
 class PlantParams:
-    """Reduced-order plant parameters for the MPC internal model.
 
-    Use ``PlantParams.from_sim(sim)`` to populate from a trimmed
-    JSBSim ``State`` object.  The class method reads structural data
-    from ``sim.mass_properties()`` and atmospheric data from
-    ``sim.airdata()``, then identifies a linear-lift / parabolic-drag
-    model by sweeping α in JSBSim.
-    """
     # structural
-    m:   float = 3.3       # mass  [kg]
-    S:   float = 0.76      # wing area  [m²]
-    b:   float = 2.12      # wingspan  [m]
+    m: float = 3.3       # mass  [kg]
+    S: float = 0.76      # wing area  [m^2]
+    b: float = 2.12      # wingspan  [m]
 
-    # atmosphere (at current altitude)
-    rho: float = 1.225     # air density  [kg/m³]
+    rho: float = 1.225     # air density  [kg/m^3]
 
-    # aero polar:  CL = CL0 + CLa * α,  CD = CD0 + k_drag * CL²
-    CL0:     float = 0.28
-    CLa:     float = 4.70   # per rad
-    CD0:     float = 0.035
-    k_drag:  float = 0.045
+    # aero polar:  CL = CL0 + CLa * alpha,  CD = CD0 + k_drag * CL^2
+    CL0: float = 0.28
+    CLa: float = 4.70   # per rad
+    CD0: float = 0.035
+    k_drag: float = 0.045
 
     # thrust limits
     T_max: float = 15.0    # max thrust  [N]
@@ -41,22 +31,12 @@ class PlantParams:
 
     @classmethod
     def from_sim(cls, sim) -> "PlantParams":
-        """Build PlantParams by reading everything from JSBSim.
-
-        Parameters
-        ----------
-        sim : State
-            A *trimmed* JSBSim State object (call ``sim.trim()`` first).
-            The trim condition sets the operating point around which the
-            aero coefficients are identified.
-        """
         mp  = sim.mass_properties()       # {mass, S, b, c, ...}
-        ad  = sim.airdata()               # {rho, Va, alpha, qbar, ...}
+        ad  = sim.airdata()
         rho = ad["rho"]
         Va  = ad["Va"]
-        qbar = ad["qbar"]                 # 0.5 * rho * Va²
+        qbar = ad["qbar"]
 
-        # ---- identify aero coefficients by sweeping α ----------------
         CL0, CLa, CD0, k_drag = cls._identify_aero(sim, rho, Va)
 
         # ---- max thrust at current airspeed --------------------------
@@ -81,21 +61,7 @@ class PlantParams:
     def _identify_aero(sim, rho: float, Va: float,
                        alpha_range_deg: tuple = (-2, 12),
                        n_points: int = 15) -> tuple:
-        """Sweep α in JSBSim to fit  CL(α) and CD(CL).
 
-        Strategy
-        --------
-        1.  Save the current α (trim).
-        2.  For each α in the sweep, run one JSBSim step to populate
-            the aero tables, then read Lift and Drag from
-            ``sim.forces_moments()``.
-        3.  Compute CL, CD from L = qbar * S * CL.
-        4.  Linear fit CL(α) → CL0, CLα.
-        5.  Quadratic fit CD(CL) → CD0, k.
-        6.  Restore original α.
-
-        Returns (CL0, CLa, CD0, k_drag).
-        """
         mp = sim.mass_properties()
         S  = mp["S"]
 
@@ -112,10 +78,6 @@ class PlantParams:
         qbar_dyn = 0.5 * rho * Va ** 2
 
         for i, alpha_i in enumerate(alpha_arr):
-            # set α via elevator perturbation is tricky; instead we
-            # directly use sim.dynamics() to evaluate forces at the
-            # current body-axis state with a perturbed α.
-            #
             # Simpler approach: use JSBSim property interface.
             # Set aero/alpha-rad, hold velocity, run one propagation
             # cycle, then read forces.
@@ -140,22 +102,21 @@ class PlantParams:
         )
         fdm.run()
 
-        # ---- fit CL = CL0 + CLa * α  (linear least squares) --------
+        # fit CL = CL0 + CLa * alpha
         A_cl = np.vstack([np.ones(n_points), alpha_arr]).T
         (CL0, CLa), *_ = np.linalg.lstsq(A_cl, CL_arr, rcond=None)
 
-        # ---- fit CD = CD0 + k * CL²  (linear in CL²) ---------------
+        # fit CD = CD0 + k * CL^2
         A_cd = np.vstack([np.ones(n_points), CL_arr ** 2]).T
         (CD0, k_drag), *_ = np.linalg.lstsq(A_cd, CD_arr, rcond=None)
 
         # sanity clamp
-        CLa    = max(CLa, 1.0)
-        CD0    = max(CD0, 0.005)
+        CLa = max(CLa, 1.0)
+        CD0 = max(CD0, 0.005)
         k_drag = max(k_drag, 0.01)
 
         return float(CL0), float(CLa), float(CD0), float(k_drag)
 
-    # ------------------------------------------------------------------
     @staticmethod
     def _identify_T_max(sim) -> float:
         """Read max thrust by evaluating JSBSim at throttle = 1.0."""
@@ -180,7 +141,7 @@ class PlantParams:
         )
         sim.fdm.run()
 
-        return float(max(T_max, 1.0))    # at least 1 N
+        return float(max(T_max, 1.0))
 
 
 # ======================================================================
@@ -192,14 +153,14 @@ class MPCConfig:
     dt: float = 0.1        # time step  [s]
 
     # cost weights  (diagonal Q and R)
-    #            x     y     h     V     γ     χ
+    # (x,y,g,V,gamma,chi)
     Q: np.ndarray = field(
-        default_factory=lambda: np.diag([0.0, 2.0, 10.0, 5.0, 8.0, 2.0])
+        default_factory=lambda: np.diag([0.0, 2.0, 10.0, 5.0, 20.0, 20.0])
     )
     Q_terminal: np.ndarray = field(
         default_factory=lambda: np.diag([0.0, 5.0, 50.0, 10.0, 20.0, 5.0])
     )
-    #            T     φ     α
+    # (T,phi,alpha)
     R: np.ndarray = field(
         default_factory=lambda: np.diag([0.01, 1.0, 1.0])
     )
@@ -215,20 +176,18 @@ class MPCConfig:
     alpha_max: float = np.deg2rad(12.0)
 
     # state bounds
-    V_min: float     = 12.0
-    V_max: float     = 30.0
+    V_min: float = 12.0
+    V_max: float = 30.0
     gamma_min: float = np.deg2rad(-15.0)
     gamma_max: float = np.deg2rad(10.0)
-    h_min: float     = 0.0
+    h_min: float = 0.0
 
 
-NX = 6   # number of states
-NU = 3   # number of controls
+NX = 6
+NU = 3
 
 
-# ======================================================================
-# Dynamics (CasADi symbolic)
-# ======================================================================
+
 def _build_dynamics(vp: PlantParams):
     """Return a CasADi Function  f(z, u) -> zdot."""
     z = ca.SX.sym("z", NX)
@@ -245,10 +204,10 @@ def _build_dynamics(vp: PlantParams):
     D = qbar * CD
 
     # equations of motion
-    x_dot   = V * ca.cos(gam) * ca.cos(chi)
-    y_dot   = V * ca.cos(gam) * ca.sin(chi)
-    h_dot   = V * ca.sin(gam)
-    V_dot   = (T_cmd - D) / vp.m - vp.g * ca.sin(gam)
+    x_dot = V * ca.cos(gam) * ca.cos(chi)
+    y_dot = V * ca.cos(gam) * ca.sin(chi)
+    h_dot = V * ca.sin(gam)
+    V_dot = (T_cmd - D) / vp.m - vp.g * ca.sin(gam)
     gam_dot = (L * ca.cos(phi_cmd) - vp.m * vp.g * ca.cos(gam)) / (vp.m * V)
     chi_dot = L * ca.sin(phi_cmd) / (vp.m * V * ca.cos(gam))
 
@@ -265,35 +224,18 @@ def _rk4_step(f_dyn, z, u, dt):
     return z + dt / 6 * (k1 + 2 * k2 + 2 * k3 + k4)
 
 
-# ======================================================================
 # MPC Solver
-# ======================================================================
 class LandingMPC:
-    """
-    Nonlinear MPC for fixed-wing landing.
-
-    Interface
-    ---------
-    # Build params from JSBSim (after trim):
-    plant = PlantParams.from_sim(sim)
-    cfg   = MPCConfig(T_max=plant.T_max)
-
-    solver = LandingMPC(mpc_cfg=cfg, plant=plant)
-    solver.setup()                       # build the NLP once
-
-    # in the control loop:
-    u_opt, z_pred = solver.solve(z0, ref_horizon)
-    """
 
     def __init__(
         self,
-        mpc_cfg: MPCConfig | None = None,
-        plant: PlantParams | None = None,
-        ref_gen: RefTrajectory | None = None,
+        mpc_cfg: MPCConfig,
+        plant: PlantParams,
+        ref_gen: RefTrajectory,
     ):
-        self.mpc   = mpc_cfg or MPCConfig()
-        self.plant = plant or PlantParams()
-        self.ref   = ref_gen or RefTrajectory()
+        self.mpc   = mpc_cfg
+        self.plant = plant
+        self.ref   = ref_gen
         self._solver = None
         self._lbx = None
         self._ubx = None
@@ -308,9 +250,8 @@ class LandingMPC:
         self._z_warm = None
         self._u_warm = None
 
-    # ------------------------------------------------------------------
     def setup(self):
-        """Build the CasADi NLP (called once)."""
+        """Build the CasADi NLP."""
         N  = self.mpc.N
         dt = self.mpc.dt
         mc = self.mpc
@@ -318,8 +259,8 @@ class LandingMPC:
         f_dyn = _build_dynamics(self.plant)
 
         # decision variables
-        Z = ca.SX.sym("Z", NX, N + 1)      # states at each node
-        U = ca.SX.sym("U", NU, N)           # controls at each interval
+        Z = ca.SX.sym("Z", NX, N + 1)
+        U = ca.SX.sym("U", NU, N)
         P = ca.SX.sym("P", NX + RefTrajectory.N_REF * (N + 1))
         # P layout: [ z0 (NX) | ref_0 (N_REF) | ref_1 | ... | ref_N ]
 
@@ -340,14 +281,14 @@ class LandingMPC:
 
         for k in range(N):
             rk = ref_k(k)
-            # state error: build a reference state vector
+            # reference state vector
             z_ref_k = ca.vertcat(
                 rk[RefTrajectory.IX],       # x
                 0.0,                        # y (centerline)
                 rk[RefTrajectory.IH],       # h
                 rk[RefTrajectory.IV],       # V
-                rk[RefTrajectory.IGAM],     # γ
-                0.0,                        # χ (runway heading)
+                rk[RefTrajectory.IGAM],     # Gamma
+                0.0,                        # runway heading
             )
             ez = Z[:, k] - z_ref_k
             obj += ca.mtimes([ez.T, Q, ez])
@@ -381,29 +322,32 @@ class LandingMPC:
         w = ca.vertcat(ca.reshape(Z, -1, 1), ca.reshape(U, -1, 1))
         g = ca.vertcat(*g)
 
-        # bounds ----------------------------------------------------------
+        # bounds 
         n_w = w.shape[0]
         lbw = -1e10 * np.ones(n_w)
         ubw =  1e10 * np.ones(n_w)
 
-        # state bounds  (Z is stored column-major: Z[:,0] then Z[:,1] ...)
+        # state bounds
         for k in range(N + 1):
             idx = k * NX
             lbw[idx + 2] = mc.h_min       # h >= 0
             lbw[idx + 3] = mc.V_min       # V bounds
             ubw[idx + 3] = mc.V_max
-            lbw[idx + 4] = mc.gamma_min   # γ bounds
+            lbw[idx + 4] = mc.gamma_min   # gamma bounds
             ubw[idx + 4] = mc.gamma_max
 
         # control bounds
         ctrl_offset = NX * (N + 1)
         for k in range(N):
             idx = ctrl_offset + k * NU
-            lbw[idx + 0] = mc.T_min;    ubw[idx + 0] = mc.T_max
-            lbw[idx + 1] = -mc.phi_max; ubw[idx + 1] = mc.phi_max
-            lbw[idx + 2] = mc.alpha_min; ubw[idx + 2] = mc.alpha_max
+            lbw[idx] = mc.T_min
+            ubw[idx] = mc.T_max
+            lbw[idx + 1] = -mc.phi_max
+            ubw[idx + 1] = mc.phi_max
+            lbw[idx + 2] = mc.alpha_min
+            ubw[idx + 2] = mc.alpha_max
 
-        # equality constraints are all zero (dynamics gaps + init state)
+        # equality constraints
         n_g = g.shape[0]
         lbg = np.zeros(n_g)
         ubg = np.zeros(n_g)
@@ -424,30 +368,22 @@ class LandingMPC:
         self._ubg = ubg
         self._n_P = P.shape[0]
 
-    # ------------------------------------------------------------------
+
     def solve(
         self,
         z0: np.ndarray,
-        ref_horizon: np.ndarray | None = None,
+        ref_horizon: np.ndarray,
     ) -> tuple[np.ndarray, np.ndarray]:
         """
-        Solve one MPC step.
-
-        Parameters
-        ----------
-        z0          : (NX,) current state  [x, y, h, V, γ, χ].
-        ref_horizon : (N+1, N_REF) reference from RefTrajectory.
-                      If None, generated internally from z0.
-
-        Returns
-        -------
-        u_opt  : (NU,) optimal control for the current step.
-        z_pred : (N+1, NX) predicted state trajectory.
+        z0          : (NX,) current state
+        ref_horizon : (N+1, N_REF)
+        u_opt  : (NU,)
+        z_pred : (N+1, NX)
         """
         N = self.mpc.N
 
-        if ref_horizon is None:
-            ref_horizon = self.ref.generate_horizon(z0, N, self.mpc.dt)
+        # if ref_horizon is None:
+        #     ref_horizon = self.ref.generate_horizon(z0, N, self.mpc.dt)
 
         # pack parameters
         p_val = np.concatenate([z0, ref_horizon.ravel()])
@@ -477,7 +413,6 @@ class LandingMPC:
 
         return u_opt[0], z_opt
 
-    # ------------------------------------------------------------------
     def reset_warm_start(self):
         self._z_warm = None
         self._u_warm = None
