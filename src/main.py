@@ -16,7 +16,7 @@ import numpy as np
 import matplotlib.pyplot as plt
 from state import State
 from Reference import RefTrajectory, LandingConfig
-from MPC import LandingMPC, MPCConfig, PlantParams
+from MPC import LandingMPC, MPCConfig, MPCSolveError, PlantParams
 from Interface import (Ref2MPC, ControlMapper,
                        InnerLoopGains, NX_MPC)
 
@@ -27,23 +27,25 @@ def run_landing():
     dt_mpc = 0.1                           # MPC time step
     steps_per_mpc = int(round(dt_mpc / dt_sim))   # = 12
 
+    h_contact = 0.1                        # belly contact height [m]
+    h_start = 50.0                         # start height [m]
+
     landing_cfg = LandingConfig(
         gamma_glide=np.deg2rad(-3.0),
         V_approach=18.0,
-        h_flare=8.0,
-        tau_flare=3.0,
-        h_aim=0.3,
         V_touchdown=14.0,
+        h_contact=h_contact,
     )
+    ref_gen = RefTrajectory(landing_cfg)
 
-    # 
     sim = State(dt=dt_sim)
 
+    # start on the glide slope, at the distance that puts touchdown at pn = 0
     trim = sim.trim(airspeed=landing_cfg.V_approach,
                     gamma_deg=np.rad2deg(landing_cfg.gamma_glide),
-                    altitude=50.0,
+                    altitude=h_start,
                     heading_deg=0.0,
-                    pn=-300.0)             # start 300 m before touchdown point
+                    pn=ref_gen.start_x(h_start))
     print(f"Trim: success={trim.success}, alpha={np.rad2deg(trim.alpha):.2f}°, "
           f"elevator={trim.elevator:.4f}, throttle={trim.throttle:.4f}")
 
@@ -60,34 +62,42 @@ def run_landing():
     # Build MPC + reference + control mapper
     mpc_cfg = MPCConfig(N=30, dt=dt_mpc,
                         T_max=plant.T_max, T_min=plant.T_min)
-    ref_gen = RefTrajectory(landing_cfg)
     mpc = LandingMPC(mpc_cfg=mpc_cfg, plant=plant, ref_gen=ref_gen)
     mpc.setup()
 
-    gains = InnerLoopGains(T_max=plant.T_max)
+    gains = InnerLoopGains(de_dalpha=plant.de_dalpha)
     mapper = ControlMapper(gains)
     mapper.set_trim(sim)       # read alpha_trim, de_trim from the trimmed state
 
     # closed-loop simulation
     t_log, z_log, u_mpc_log, u_jsb_log, ref_log = [], [], [], [], []
 
-    u_mpc = np.array([trim.throttle * plant.T_max,  # T at trim
+    u_mpc = np.array([sim.get_controls()["thrust_N"],  # T at trim
                        0.0,                          # phi = 0  (wings level)
                        trim.alpha])                  # alpha at trim
 
-    max_time = 60.0        # seconds
-    h_contact = 0.1        # belly contact height [m]
+    max_time = 90.0        # seconds
+    n_fail = 0             # consecutive MPC failures
+    max_hold = 3           # hold the last command this many times, then fly wings level
 
     while sim.time < max_time:
         # --- MPC step (every dt_mpc) ---
         z_mpc = Ref2MPC(sim)
         ref_horizon = ref_gen.generate_horizon(z_mpc, mpc_cfg.N, mpc_cfg.dt)
 
+        ad = sim.airdata()
+        att = (sim.get_state()["phi"], ad["alpha"])
+
         try:
-            u_mpc, z_pred = mpc.solve(z_mpc, ref_horizon)
-        except Exception as e:
+            u_mpc, z_pred = mpc.solve(z_mpc, ref_horizon, u_mpc, att)
+            n_fail = 0
+        except MPCSolveError as e:
+            n_fail += 1
             print(f"MPC solve failed at t={sim.time:.2f}: {e}")
-            # hold previous command
+            if n_fail > max_hold:
+                r0 = ref_horizon[0]
+                u_mpc = mpc.steady_input(r0[RefTrajectory.IV], r0[RefTrajectory.IGAM])
+            # otherwise hold previous command
 
         # JSBSim step 
         for _ in range(steps_per_mpc):
@@ -167,8 +177,8 @@ def run_landing():
     plt.suptitle("X8 Landing NMPC — JSBSim Closed-Loop")
     plt.tight_layout()
     plt.savefig("landing_mpc_jsbsim.png", dpi=150)
-    plt.show()
     print("Plot saved to landing_mpc_jsbsim.png")
+    plt.show()
 
 
 if __name__ == "__main__":

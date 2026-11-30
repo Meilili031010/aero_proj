@@ -21,6 +21,15 @@ DEG2RAD = math.pi / 180.0
 RAD2DEG = 180.0 / math.pi
 G0 = 9.80665                  # m/s^2
 
+# X8 thrust model (same constants as the "X8 thrust" system in aircraft/x8/x8.xml)
+#   T = rho * THRUST_SE * dt * (Va + dt * (THRUST_KM - Va)) * (THRUST_KM - Va)
+THRUST_SE = 0.026784          # Sprop * eta [m^2]
+THRUST_KM = 37.42             # [m/s]
+
+STATE_NAMES = ["pn", "pe", "h", "u", "v", "w", "phi", "theta", "psi", "p", "q", "r"]
+SNAPSHOT_WIND = [f"atmosphere/{kind}-{d}-fps" for kind in ("wind", "gust")
+                 for d in ("north", "east", "down")]
+
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
 IPN, IPE, IH, IV, IGAM, ICHI = range(6)

@@ -232,6 +232,12 @@ class State:
         f["atmosphere/turbulence/milspec/windspeed_at_20ft_AGL-fps"] = wind20 * M2FT
         f["atmosphere/turbulence/milspec/severity"] = severity
 
+    def set_gust(self, north: float = 0.0, east: float = 0.0, down: float = 0.0):
+        """Extra NED wind [m/s] on top of the steady wind."""
+        self.fdm["atmosphere/gust-north-fps"] = north * M2FT
+        self.fdm["atmosphere/gust-east-fps"] = east * M2FT
+        self.fdm["atmosphere/gust-down-fps"] = down * M2FT
+
     def get_wind(self) -> dict:
         """Wind components in NED [m/s]. 'total' = steady + gust + cosine gust + turbulence.
         Note: 'total' is updated during step(); read it after stepping."""
@@ -302,7 +308,19 @@ class State:
         f["ic/p-rad_sec"], f["ic/q-rad_sec"], f["ic/r-rad_sec"] = p, q, r
         if controls is not None:
             self.set_controls(**controls)
+        # run_ic() resets the steady wind to the IC wind (zero; ic/vw-* is read-only), so
+        # reinstate it and refresh airdata / accelerations without advancing time or state.
+        # Limitation: the integrator history is still seeded in still air (no API to reseed
+        # it), a one-off velocity error of about dt/2 * (wind-induced acceleration).
+        wind = {k: f[k] for k in SNAPSHOT_WIND}
         f.run_ic()
+        if any(abs(v) > 1e-9 for v in wind.values()):
+            for k, v in wind.items():
+                f[k] = v
+            f.suspend_integration()
+            for _ in range(3):      # models run in sequence: one pass uses stale airdata
+                f.run()
+            f.resume_integration()
 
     def dynamics(self, x, u) -> np.ndarray:
         """xdot = f(x, u) evaluated by JSBSim (no time advance).
@@ -360,7 +378,7 @@ class State:
         c = self.get_controls()
         return {"x": self.state_vector(), "time": self.time,
                 "u": (c["elevator_cmd"], c["aileron_cmd"], c["throttle_cmd"]),
-                "wind": {k: self.fdm[k] for k in _SNAPSHOT_WIND}}
+                "wind": {k: self.fdm[k] for k in SNAPSHOT_WIND}}
 
     def restore_state(self, snap: dict):
         # The wind must be restored BEFORE run_ic(): JSBSim seeds its multistep integrator

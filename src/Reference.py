@@ -1,6 +1,5 @@
 import numpy as np
-import matplotlib.pyplot as plt
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 
 @dataclass
@@ -9,19 +8,32 @@ class LandingConfig:
     V_approach: float = 18.0
 
     # flare
-    h_flare: float = 10.0
-    tau_flare: float = 3.0
-    h_aim: float = 0.5
+    h_flare: float = 3.0       # flare start height [m]
+    h_aim: float = -1.0        # asymptote of the flare; must be BELOW h_contact
+    h_contact: float = 0.1     # height at which the belly touches [m]
+    x_touchdown: float = 0.0   # where h_ref reaches h_contact [m]
 
     # speed schedule
     V_touchdown: float = 14.0
     V_blend_range: float = 10.0
 
-    # lateral
-    psi_runway: float = 0.0
-    y_ref: float = 0.0
+    def __post_init__(self):
+        if not self.h_aim < self.h_contact < self.h_flare:
+            raise ValueError("need h_aim < h_contact < h_flare, otherwise the reference "
+                             "never reaches the ground")
+        if self.gamma_glide >= 0.0:
+            raise ValueError("gamma_glide must be negative")
+
 
 class RefTrajectory:
+    """Glide slope + exponential flare, both fixed to the GROUND (functions of x).
+
+        glide:  h = h_flare - s * (x - x_flare)
+        flare:  h = h_aim + (h_flare - h_aim) * exp(-(x - x_flare) / L)
+
+    with s = tan(-gamma_glide) and L = (h_flare - h_aim) / s, which makes both height
+    and slope continuous at x_flare.
+    """
 
     # indices into the reference vector
     IX, IH, IV, IGAM, IPHI = range(5)
@@ -29,87 +41,43 @@ class RefTrajectory:
 
     def __init__(self, cfg: LandingConfig):
         self.cfg = cfg
+        self._s = np.tan(-cfg.gamma_glide)
+        self._dh = cfg.h_flare - cfg.h_aim
+        self._L = self._dh / self._s
+        self.x_flare = cfg.x_touchdown - self._L * np.log(
+            self._dh / (cfg.h_contact - cfg.h_aim))
 
-    # altitude
-    def _h_ref(self, x: float, h0: float, x0: float) -> float:
-        """
-            glide:  h(x) = h0 + tan(gamma) · (x - x0)
-            flare:  hdot_ref = -(h - h_aim) / tau_flare
-        """
+    def start_x(self, h0: float) -> float:
+        """x at which an aircraft at height h0 is exactly on the reference path."""
         cfg = self.cfg
-        # glide-slope altitude at this x
-        h_glide = h0 + np.tan(cfg.gamma_glide) * (x - x0)
+        if h0 <= cfg.h_flare:
+            raise ValueError("start height must be above h_flare")
+        return self.x_flare - (h0 - cfg.h_flare) / self._s
 
-        if h_glide > cfg.h_flare:
-            return h_glide
-        else:
-            return max(cfg.h_aim, h_glide)
-
-    def _h_dot_ref(self, h: float) -> float:
-        """
-        glide: hdot = V · sin(gamma_glide)
-        flare: hdot = -(h - h_aim) / tau_flare
-        """
-        cfg = self.cfg
-        if h > cfg.h_flare:
-            return cfg.V_approach * np.sin(cfg.gamma_glide)
-        else:
-            return -(h - cfg.h_aim) / cfg.tau_flare
-
-    def _gamma_ref(self, h: float, V: float) -> float:
-        """sink_rate = arcsin(hdot / V)."""
-        h_dot = self._h_dot_ref(h)
-        sin_gam = np.clip(h_dot / max(V, 1.0), -1.0, 1.0)
-        return np.arcsin(sin_gam)
+    def _h_gamma_ref(self, x: float) -> tuple:
+        d = x - self.x_flare
+        if d <= 0.0:
+            return self.cfg.h_flare - self._s * d, self.cfg.gamma_glide
+        e = np.exp(-d / self._L)
+        return self.cfg.h_aim + self._dh * e, -np.arctan(self._s * e)
 
     def _V_ref(self, h: float) -> float:
         cfg = self.cfg
-        if h >= cfg.V_blend_range:
-            return cfg.V_approach
-        elif h <= 0.0:
-            return cfg.V_touchdown
-        else:
-            alpha = h / cfg.V_blend_range  # [0,1]
-            return cfg.V_touchdown + alpha * (cfg.V_approach - cfg.V_touchdown)
+        a = np.clip(h / cfg.V_blend_range, 0.0, 1.0)
+        return cfg.V_touchdown + a * (cfg.V_approach - cfg.V_touchdown)
 
-    # horizon generation
-    def generate_horizon(
-        self,
-        state: np.ndarray,
-        N: int,
-        dt: float,
-    ) -> np.ndarray:
+    def generate_horizon(self, state: np.ndarray, N: int, dt: float) -> np.ndarray:
         """
-        state : [x, y, h, V, gamma, phi].
+        state : [x, y, h, V, gamma, chi].  Only x is used: height errors are not
+                absorbed into the reference, so the MPC steers back to the path.
         ref : (N+1, N_REF)
               [x_ref, h_ref, V_ref, gamma_ref, phi_ref].
         """
-        cfg = self.cfg
         ref = np.zeros((N + 1, self.N_REF))
-
-        # seed from current state
-        x_now = state[0]
-        h_now = state[2]
-        V_now = state[3]
-
-        x_k = x_now
-        h_k = h_now
-
+        x = state[0]
         for k in range(N + 1):
-            V_k = self._V_ref(h_k)
-            gam_k = self._gamma_ref(h_k, V_k)
-
-            ref[k, self.IX] = x_k
-            ref[k, self.IH] = max(h_k, cfg.h_aim)
-            ref[k, self.IV] = V_k
-            ref[k, self.IGAM] = gam_k
-            ref[k, self.IPHI] = 0.0
-
-            if k < N:
-                h_dot = self._h_dot_ref(h_k)
-                x_dot = V_k * np.cos(gam_k)
-                x_k += x_dot * dt
-                h_k += h_dot * dt
-                h_k = max(h_k, cfg.h_aim)
-
+            h, gam = self._h_gamma_ref(x)
+            V = self._V_ref(h)
+            ref[k] = [x, h, V, gam, 0.0]
+            x += V * np.cos(gam) * dt
         return ref
